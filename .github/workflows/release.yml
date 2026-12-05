@@ -1,0 +1,100 @@
+name: 🎉 Release Binary
+
+# Compilar do zero leva minutos; com o cache do Go, poucos segundos. Um cache salvo numa
+# tag só serve para aquela tag, então ele é salvo pelo main e as releases o restauram:
+#   - release: restaura o cache e publica os binários.
+#   - push no main: se o cache destas dependências já existe, termina na hora; senão (go.sum
+#     ou versão do Go mudaram) compila tudo uma vez e salva um cache novo.
+#   - agendado (segunda e quinta): restaura o cache, o que conta como uso. O GitHub apaga
+#     caches sem uso há mais de 7 dias; duas vezes por semana dá folga para atrasos do
+#     agendamento. Se o cache tiver sumido, compila e salva de novo.
+#   - manual: igual ao agendado.
+on:
+  release:
+    types: [created]
+  push:
+    branches: [main]
+  schedule:
+    - cron: '0 9 * * 1,4'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: build-${{ matrix.target }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [linux, windows]
+    steps:
+      - name: Code checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Set up Go
+        id: go
+        uses: actions/setup-go@v7
+        with:
+          go-version: 'stable'
+          cache: false # o cache é feito abaixo, um para cada alvo
+
+      # Fora das releases: o cache destas dependências já existe? No push só confere; no
+      # agendado e no manual também o baixa, para contar como uso.
+      - name: Confere o cache
+        id: lookup
+        if: github.event_name != 'release'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.target }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          lookup-only: ${{ github.event_name == 'push' }}
+
+      - name: Restaura o cache
+        id: cache
+        if: steps.lookup.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.target }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-${{ matrix.target }}-${{ steps.go.outputs.go-version }}-
+            go-${{ matrix.target }}-
+
+      - name: Executa testes
+        if: matrix.target == 'linux' && steps.lookup.outputs.cache-hit != 'true'
+        run: go test ./...
+
+      - name: Run GoReleaser
+        if: github.event_name == 'release'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: release -f .github/build/${{ matrix.target }}.yml --clean
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Compila para o cache
+        if: github.event_name != 'release' && steps.lookup.outputs.cache-hit != 'true'
+        uses: goreleaser/goreleaser-action@v7
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: build --snapshot --clean -f .github/build/${{ matrix.target }}.yml
+
+      - name: Salva o cache
+        if: github.ref == 'refs/heads/main' && steps.lookup.outputs.cache-hit != 'true' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ matrix.target }}-${{ steps.go.outputs.go-version }}-${{ hashFiles('go.sum') }}

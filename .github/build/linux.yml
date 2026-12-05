@@ -1,0 +1,25 @@
+version: 2
+project_name: fitgrab
+
+builds:
+  - id: fitgrab
+    main: ./cmd/fitgrab
+    binary: fitgrab
+    env:
+      - CGO_ENABLED=0
+    flags:
+      - -trimpath
+    ldflags:
+      - -s -w
+    goos:
+      - linux
+    goarch:
+      - amd64
+      - arm64
+
+archives:
+  - formats: [ 'binary' ]
+    name_template: "{{ .ProjectName }}_{{ .Os }}_{{ .Arch }}"
+
+checksum:
+  name_template: "checksums_linux.txt"

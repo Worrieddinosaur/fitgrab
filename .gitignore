@@ -1,6 +1,7 @@
 # Compiled binaries
 /fitgrab
 *.exe
+/dist/
 
 # Extracted link files
 *_links.txt
