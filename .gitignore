@@ -1,0 +1,11 @@
+# Compiled binaries
+/fitgrab
+*.exe
+
+# Extracted link files
+*_links.txt
+/ff_links.txt
+
+# IDE / OS
+.idea/
+.DS_Store
