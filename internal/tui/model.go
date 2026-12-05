@@ -27,6 +27,15 @@ const (
 	stepConfirmOpen
 )
 
+type itemExtractState int
+
+const (
+	itemIdle itemExtractState = iota
+	itemActive
+	itemDone
+	itemFailed
+)
+
 // Result holds the final outcome after the TUI exits.
 type Result struct {
 	SavedPath string
@@ -72,6 +81,7 @@ type partItem struct {
 	url      string
 	filename string
 	selected bool
+	state    itemExtractState
 }
 
 type model struct {
@@ -111,24 +121,26 @@ type model struct {
 
 func newModel(initialURL string) model {
 	ti := textinput.New()
-	ti.Placeholder = "https://fitgirl-repacks.site/... ou https://paste.fitgirl-repacks.site/?id#key"
-	ti.CharLimit = 0 // allow pasting large HTML snippets or link lists
-	ti.Width = 76
+	ti.Prompt = "🔗 "
+	ti.Placeholder = "Cole a URL do jogo da FitGirl, paste PrivateBin (?id#key) ou lista/HTML do fuckingfast.co..."
+	ti.CharLimit = 0
+	ti.Width = 200
 	ti.SetValue(strings.TrimSpace(initialURL))
 	ti.Focus()
 
 	sp := spinner.New()
-	sp.Spinner = spinner.Dot
-	sp.Style = lipgloss.NewStyle().Foreground(lipgloss.Color("212"))
+	sp.Spinner = spinner.MiniDot
+	sp.Style = lipgloss.NewStyle().Foreground(colorPrimary)
 
 	return model{
 		step:       stepInput,
-		width:      90,
+		width:      100,
 		height:     28,
 		input:      ti,
 		spinner:    sp,
 		fetcher:    fetcher.NewClient(),
 		browsers:   extractor.DetectBrowsers(),
+		statusMsg:  "Pronto para buscar links",
 		confirmYes: true,
 	}
 }
@@ -170,9 +182,10 @@ func waitNextMsg(ch <-chan tea.Msg) tea.Cmd {
 
 func (m *model) startExtraction() tea.Cmd {
 	var chosen []string
-	for _, p := range m.parts {
-		if p.selected {
-			chosen = append(chosen, p.url)
+	for i := range m.parts {
+		m.parts[i].state = itemIdle
+		if m.parts[i].selected {
+			chosen = append(chosen, m.parts[i].url)
 		}
 	}
 	if len(chosen) == 0 {
@@ -197,7 +210,7 @@ func (m *model) startExtraction() tea.Cmd {
 	m.directLinks = nil
 	m.failedCount = 0
 	m.errMsg = ""
-	m.statusMsg = fmt.Sprintf("Iniciando %s...", browserOpt.Name)
+	m.statusMsg = fmt.Sprintf("Iniciando %s em segundo plano...", browserOpt.Name)
 
 	go func() {
 		defer close(ch)
@@ -248,12 +261,14 @@ func (m *model) cancelAll() {
 	}
 }
 
+func (m model) workspaceInnerHeight() int {
+	// Total height minus: header (1) + input box (3) + footer (1) + panel top/bottom borders (2) = 7
+	return max(5, m.height-7)
+}
+
 func (m *model) listViewportHeight() int {
-	h := m.height - 11
-	if h < 5 {
-		return 5
-	}
-	return h
+	// Inside left panel: title line (1) + divider line (1) = 2 header lines
+	return max(3, m.workspaceInnerHeight()-2)
 }
 
 func (m *model) keepCursorVisible() {
@@ -268,14 +283,26 @@ func (m *model) keepCursorVisible() {
 	}
 }
 
+func (m *model) markPartState(sourceURL string, st itemExtractState) {
+	if sourceURL == "" {
+		return
+	}
+	for i := range m.parts {
+		if m.parts[i].url == sourceURL {
+			m.parts[i].state = st
+			m.cursor = i
+			m.keepCursorVisible()
+			return
+		}
+	}
+}
+
 func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
 		m.width = msg.Width
 		m.height = msg.Height
-		if msg.Width > 14 {
-			m.input.Width = msg.Width - 10
-		}
+		m.input.Width = max(20, msg.Width-10)
 		m.keepCursorVisible()
 		return m, nil
 
@@ -297,6 +324,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		if msg.err != nil {
 			m.step = stepInput
+			m.statusMsg = "Pronto para buscar links"
 			if !errors.Is(msg.err, context.Canceled) {
 				m.errMsg = msg.err.Error()
 			}
@@ -315,6 +343,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.cursor = 0
 		m.scrollTop = 0
 		m.errMsg = ""
+		m.statusMsg = fmt.Sprintf("%d partes prontas para seleção", len(m.parts))
 		m.step = stepSelect
 		return m, nil
 
@@ -326,15 +355,20 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if ev.Status != "" {
 			m.statusMsg = ev.Status
 		}
-		if ev.DirectURL != "" {
+		switch {
+		case ev.DirectURL != "":
 			m.completedCount++
+			m.markPartState(ev.SourceURL, itemDone)
 			m.recentLogs = append(m.recentLogs, okStyle.Render("✓ ")+ev.Filename)
-		} else if ev.Err != nil {
+		case ev.Err != nil:
 			m.completedCount++
+			m.markPartState(ev.SourceURL, itemFailed)
 			m.recentLogs = append(m.recentLogs, errStyle.Render("✗ ")+ev.Filename+" ("+ev.Err.Error()+")")
+		case ev.SourceURL != "":
+			m.markPartState(ev.SourceURL, itemActive)
 		}
-		if len(m.recentLogs) > 8 {
-			m.recentLogs = m.recentLogs[len(m.recentLogs)-8:]
+		if len(m.recentLogs) > 60 {
+			m.recentLogs = m.recentLogs[len(m.recentLogs)-60:]
 		}
 		return m, waitNextMsg(m.progressCh)
 
@@ -350,6 +384,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 		if len(msg.directLinks) == 0 {
 			m.step = stepSelect
+			m.statusMsg = "Extração interrompida"
 			switch {
 			case errors.Is(msg.err, context.Canceled):
 				m.errMsg = "Extração cancelada."
@@ -364,6 +399,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		if msg.err != nil && !errors.Is(msg.err, context.Canceled) {
 			m.errMsg = msg.err.Error()
 		}
+		m.statusMsg = fmt.Sprintf("Concluído (%d/%d extraídos)", len(msg.directLinks), m.totalToRun)
 		m.confirmYes = true
 		m.step = stepConfirmOpen
 		return m, nil
@@ -390,6 +426,11 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case stepInput:
 		switch msg.String() {
 		case "esc":
+			if len(m.parts) > 0 {
+				m.input.Blur()
+				m.step = stepSelect
+				return m, nil
+			}
 			return m, tea.Quit
 		case "tab", "shift+tab":
 			if len(m.browsers) > 1 {
@@ -423,6 +464,7 @@ func (m model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.fetchCancel()
 				m.fetchCancel = nil
 			}
+			m.statusMsg = "Busca cancelada"
 			m.step = stepInput
 			m.input.Focus()
 			return m, textinput.Blink
@@ -466,7 +508,7 @@ func (m model) handleSelectKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	switch msg.String() {
 	case "q":
 		return m, tea.Quit
-	case "esc":
+	case "esc", "u":
 		m.step = stepInput
 		m.input.Focus()
 		return m, textinput.Blink
